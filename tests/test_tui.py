@@ -108,3 +108,42 @@ def test_duplicate_and_sql_import(tmp_path):
                 assert app.selected_id == imported.id
 
     asyncio.run(run())
+
+
+def test_select_preview_text(tmp_path):
+    from textual.widgets import Static
+
+    async def run():
+        with Vault(tmp_path / "vault.db") as vault:
+            app = QueryVaultApp(vault)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.pause()
+                sql = app.query_one("#preview-sql", Static)
+                assert not sql.display
+                await pilot.press("[")
+                await pilot.pause()
+                query = app.selected()
+                assert query and sql.display
+                assert str(sql.render()) == query.sql
+                await pilot.mouse_down("#preview-sql", offset=(0, 0))
+                await pilot.hover("#preview-sql", offset=(6, 0))
+                await pilot.mouse_up("#preview-sql", offset=(6, 0))
+                await pilot.pause()
+                selected = app.screen.get_selected_text()
+                assert selected and query.sql.startswith(selected)
+                assert selected.startswith("SELECT")
+                await pilot.press("ctrl+c")
+                await pilot.pause()
+                assert app.clipboard == selected
+                assert vault.get(query.id) == query
+                await pilot.mouse_down("#query-detail", offset=(0, 0))
+                await pilot.hover("#query-detail", offset=(6, 0))
+                await pilot.mouse_up("#query-detail", offset=(6, 0))
+                await pilot.pause()
+                assert app.screen.get_selected_text() == query.title[:6]
+                await pilot.press("escape", "]")
+                await pilot.pause()
+                assert app.screen.get_selected_text() is None
+                assert not sql.display
+
+    asyncio.run(run())

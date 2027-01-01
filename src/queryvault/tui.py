@@ -5,12 +5,13 @@ from dataclasses import replace
 from pathlib import Path
 from typing import ClassVar
 
-from rich.console import Group
+from pygments.lexers import get_lexer_by_name
 from rich.syntax import Syntax
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import (
     Button,
@@ -191,6 +192,9 @@ class QueryVaultApp(App[None]):
     #main { height: 1fr; }
     #queries { width: 42%; border: round #405261; background: #101820; }
     #preview { width: 58%; border: round #405261; padding: 0 1; }
+    #preview-sql { background: #17232e; height: auto; }
+    #preview-help { color: #a1aebb; height: auto; }
+    #preview-id { color: #a1aebb; margin-top: 1; }
     DataTable > .datatable--cursor { background: #20475d; color: #e8f7ff; }
     Footer { background: #17232e; }
     """
@@ -243,7 +247,10 @@ class QueryVaultApp(App[None]):
         with Horizontal(id="main"):
             yield DataTable(id="queries", cursor_type="row")
             with VerticalScroll(id="preview"):
-                yield Static("", id="query-detail")
+                yield Static("", id="query-detail", markup=False)
+                yield Static("Drag to select · Ctrl+C · Shift+drag for terminal copy", id="preview-help")
+                yield Static("", id="preview-sql", markup=False)
+                yield Static("", id="preview-id", markup=False)
         yield Footer()
 
     def category_options(self) -> list[tuple[str, str]]:
@@ -314,7 +321,13 @@ class QueryVaultApp(App[None]):
                 "favorites": "No matching favorites. Press f on a query to favorite it.",
                 "recent": "No matching activity. Copy or export a query to start tracking usage.",
             }
+            self.screen.clear_selection()
             self.query_one("#query-detail", Static).update(messages.get(view, "No matching queries."))
+            for selector in ("#preview-help", "#preview-sql", "#preview-id"):
+                widget = self.query_one(selector, Static)
+                widget.display = False
+                if selector != "#preview-help":
+                    widget.update("")
 
     def selected(self) -> Query | None:
         if self.selected_id is None:
@@ -325,27 +338,36 @@ class QueryVaultApp(App[None]):
         q = next((q for q in self.results if q.id == query_id), None)
         if q is None:
             return
+        self.screen.clear_selection()
         self.selected_id = q.id
         favorite = "★ Favorite" if q.id in self.vault.favorites() else ""
         count, last = self.vault.usage().get(q.id, (0, ""))
         last_label = f" · Last used {last[:10]} UTC" if last else ""
-        self.query_one("#query-detail", Static).update(
-            Group(
-                Text(q.title, style="bold #54d6a1"),
-                Text(
-                    f"{q.dialect.upper()} · {q.category} · "
-                    f"{'Built-in' if q.builtin else 'Personal'} {favorite}",
-                    style="#a1aebb",
-                ),
-                Text(f"Uses: {count}{last_label}", style="#a1aebb"),
-                Text(f"Tags: {', '.join(q.tag_list) or 'None'}", style="#c8a0ff"),
-                Text(q.description or "No description."),
-                Text(""),
-                Syntax(q.sql, "sql", theme="monokai", word_wrap=True, background_color="#17232e"),
-                Text(""),
-                Text(f"ID: {q.id}", style="#a1aebb"),
-            )
+        detail = Text()
+        detail.append(q.title + "\n", style="bold #54d6a1")
+        detail.append(
+            f"{q.dialect.upper()} · {q.category} · "
+            f"{'Built-in' if q.builtin else 'Personal'} {favorite}\n",
+            style="#a1aebb",
         )
+        detail.append(f"Uses: {count}{last_label}\n", style="#a1aebb")
+        detail.append(f"Tags: {', '.join(q.tag_list) or 'None'}\n", style="#c8a0ff")
+        detail.append(q.description or "No description.")
+        self.query_one("#query-detail", Static).update(Content.from_rich_text(detail))
+
+        # A Textual Content visual supports mouse selections; Rich Group/Syntax
+        # renderables alone do not. Disable lexer whitespace normalization.
+        lexer = get_lexer_by_name("sql", stripnl=False, ensurenl=False, tabsize=0)
+        highlighted = Syntax(
+            q.sql, lexer, theme="monokai", word_wrap=True, background_color="#17232e"
+        ).highlight(q.sql)
+        if highlighted.plain != q.sql:
+            highlighted = Text(q.sql)
+        sql = self.query_one("#preview-sql", Static)
+        sql.update(Content.from_rich_text(highlighted))
+        self.query_one("#preview-id", Static).update(f"ID: {q.id}")
+        for selector in ("#preview-help", "#preview-sql", "#preview-id"):
+            self.query_one(selector, Static).display = True
         self.query_one("#preview", VerticalScroll).scroll_home(animate=False)
 
     def on_tabs_tab_activated(self, event: Tabs.TabActivated) -> None:

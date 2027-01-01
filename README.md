@@ -3,7 +3,7 @@
 A keyboard-first SQL reference and personal snippet library for the terminal.
 Part of the same workflow as Codelex, SchemaLens and DBDiff.
 
-**Version 0.2.0** · Python 3.10+ · Linux terminal / tmux
+**Version 0.2.1** · Python 3.10+ · Linux terminal / tmux
 
 QueryVault is a reference and learning tool, not a database client. SQL is
 stored and displayed as text; QueryVault never connects to your application
@@ -74,9 +74,17 @@ examples) before executing them in a separate client.
 Built-in examples are read-only; duplicate one to customize it. Copy requests
 use the terminal OSC 52 clipboard mechanism. Some terminals or tmux
 configurations block OSC 52; if clipboard copying is unavailable, export the
-SQL to a file instead. Usage counts track copy requests and successful SQL
+SQL to a file instead.
+
+The preview also supports selecting portions of the description and highlighted
+SQL with the mouse. Drag over the text and press Ctrl+C. This selection uses the
+same terminal clipboard transport as the copy shortcut. If OSC 52 is blocked,
+hold Shift while dragging (in terminals that use Shift to bypass application
+mouse capture) and use your terminal emulator's native copy shortcut, usually
+Ctrl+Shift+C on Linux. Native selection may include screen padding or text from
+the adjacent pane on multiple lines; use SQL export for an exact complete file. Usage counts track whole-query copy requests (the c shortcut) and successful SQL
 exports (including CLI exports), not database execution or verified
-clipboard delivery. Recent activity is sorted by the latest recorded action.
+clipboard delivery or manual text selections. Recent activity is sorted by the latest recorded action.
 
 ## Command line
 
