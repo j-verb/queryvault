@@ -3,7 +3,7 @@
 A keyboard-first SQL reference and personal snippet library for the terminal.
 Part of the same workflow as Codelex, SchemaLens and DBDiff.
 
-**Version 0.1.0** · Python 3.10+ · Linux terminal / tmux
+**Version 0.2.0** · Python 3.10+ · Linux terminal / tmux
 
 QueryVault is a reference and learning tool, not a database client. SQL is
 stored and displayed as text; QueryVault never connects to your application
@@ -25,16 +25,26 @@ Use the existing virtual environment instead if you already have one.
 
 ## Getting started
 
-The left panel lists matching queries. The right panel explains the selected
-query and displays syntax-highlighted SQL. There are 41 original examples
+My Vault is the default tab, showing your own saved queries. The left panel
+lists matching queries and usage counts; the right panel explains the selected
+query and displays syntax-highlighted SQL, tags, and recent usage.
+
+- **My Vault:** your own queries, stored locally.
+- **Favorites:** starred personal and reference queries.
+- **Recent:** queries you have requested to copy or successfully exported.
+- **SQL Reference:** 41 original built-in SQL examples.
+
+The reference library contains examples
 covering basic SELECTs, joins, aggregates, CTEs, window functions, data quality,
 schema inspection, indexes, transactions and administration.
 
 - Search for `join`, `duplicates` or `index`.
-- Choose All SQL, General, SQLite or PostgreSQL.
-- Filter by category, favorites or personal queries.
-- Save a favorite, or create and edit your own personal snippets.
-- Export an individual SQL file or back up your personal library.
+- Choose All dialects, General, SQLite or PostgreSQL from the filter.
+- Filter by category or tag and sort by title, recent usage or most used.
+- Add your own snippet with `a`; enter comma-separated project tags if desired.
+- Import an existing UTF-8 SQL file with `m` and review it in the editor.
+- Duplicate a reference query with `b` and customize it in your own vault.
+- Copy SQL with `c`, export individual SQL with `s`, or back up your library.
 
 Examples use hypothetical table names; adapt them to a disposable practice
 database. General SQL examples are intended for SQLite and PostgreSQL where
@@ -46,20 +56,27 @@ examples) before executing them in a separate client.
 | Up / Down or j / k | Browse results |
 | / | Search |
 | Enter / Esc | Return to results from search |
-| [ / ] | Previous / next dialect |
+| [ / ] | Previous / next tab |
 | Tab / Shift+Tab | Move between controls and preview |
 | f | Toggle favorite |
 | a | Add personal query |
 | e | Edit personal query |
 | d | Delete personal query (confirmation required) |
 | Ctrl+S | Save editor |
+| c | Request clipboard copy (OSC 52) |
+| b | Duplicate selected query into My Vault |
+| m | Import SQL file into the personal editor |
 | s | Export selected SQL to a new file |
 | x | Export personal backup |
 | i | Import personal backup |
 | q | Quit |
 
-Built-in examples are read-only. To customize an example, create a personal
-snippet using its SQL.
+Built-in examples are read-only; duplicate one to customize it. Copy requests
+use the terminal OSC 52 clipboard mechanism. Some terminals or tmux
+configurations block OSC 52; if clipboard copying is unavailable, export the
+SQL to a file instead. Usage counts track copy requests and successful SQL
+exports (including CLI exports), not database execution or verified
+clipboard delivery. Recent activity is sorted by the latest recorded action.
 
 ## Command line
 
@@ -68,11 +85,14 @@ queryvault list --search join
 queryvault list --dialect postgresql --category Schema
 queryvault list --favorites
 queryvault list --custom --json
+queryvault list --custom --tag practice --sort frequent
+queryvault list --recent
+queryvault list --reference --dialect postgresql
 queryvault show inner-join
 queryvault show inner-join --sql
 queryvault favorite inner-join
 queryvault export-sql inner-join join-example.sql
-queryvault add --title 'My practice query' --dialect sqlite --file join-example.sql
+queryvault add --title 'My practice query' --dialect sqlite --tags 'practice,joins' --file join-example.sql
 queryvault export queryvault-backup.json
 queryvault import queryvault-backup.json
 ```
@@ -89,10 +109,18 @@ unrelated database files. Newly created vault and export files have owner-only
 permissions on Linux. They are not encrypted: avoid saving passwords or other
 secrets in snippets.
 
-JSON backups contain personal snippets and favorite IDs, not the built-in
-catalog. Import merges identical records and favorites, rejects conflicts
+JSON backups contain personal snippets, tags and favorite IDs, not the built-in
+catalog or device-local usage history. Version 1 backups remain importable;
+v0.2.0 writes version 2 backups. Import merges identical records and favorites, rejects conflicts
 without partial changes, and supports backups up to 5 MB. Exports refuse to
 overwrite existing files. SQL export saves only the selected query text.
+
+## Upgrading from v0.1.0
+
+Existing QueryVault databases automatically migrate to schema version 2 on first
+launch, preserving all saved queries and favorites. Tags initially are empty
+and usage starts at zero. Before updating, optionally export a JSON backup from
+v0.1.0. Do not run v0.1.0 against an upgraded database; it cannot read schema 2.
 
 ## Development
 
@@ -103,7 +131,7 @@ python -m ruff check .
 ```
 
 Tests cover catalog validation, local persistence, favorites, import/export,
-CLI commands, and a headless terminal interaction.
+CLI commands, migration, tags, usage counting, and headless terminal interactions.
 
 ## License
 

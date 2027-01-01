@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import __version__
 from .model import DIALECTS, MAX_SQL, Query
-from .store import Vault, default_path, write_new
+from .store import Vault, default_path
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -23,6 +23,11 @@ def main(argv: list[str] | None = None) -> int:
     list_cmd.add_argument("--category", default="all")
     list_cmd.add_argument("--favorites", action="store_true")
     list_cmd.add_argument("--custom", action="store_true")
+    list_cmd.add_argument("--reference", action="store_true")
+    list_cmd.add_argument("--tag", default="")
+    list_cmd.add_argument("--recent", action="store_true")
+    list_cmd.add_argument("--sort", choices=("default", "title", "recent", "frequent"),
+                          default="default")
     list_cmd.add_argument("--json", action="store_true")
     show = commands.add_parser("show", help="Print a snippet by ID")
     show.add_argument("id")
@@ -32,6 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--dialect", choices=DIALECTS, default="general")
     add.add_argument("--category", default="Personal")
     add.add_argument("--description", default="")
+    add.add_argument("--tags", default="", help="Comma-separated tags")
     add.add_argument("--file", type=Path, required=True)
     favorite = commands.add_parser("favorite", help="Toggle a favorite")
     favorite.add_argument("id")
@@ -51,13 +57,17 @@ def main(argv: list[str] | None = None) -> int:
                 QueryVaultApp(vault).run()
             elif args.command == "list":
                 queries = vault.search(
-                    args.search, args.dialect, args.category, args.favorites, args.custom
+                    args.search, args.dialect, args.category, args.favorites, args.custom,
+                    builtin_only=args.reference, tag=args.tag, recent_only=args.recent,
+                    sort="recent" if args.recent and args.sort == "default" else args.sort
                 )
                 favs = vault.favorites()
+                usage = vault.usage()
                 if args.json:
                     print(
                         json.dumps(
-                            [dict(asdict(q), favorite=q.id in favs) for q in queries],
+                            [dict(asdict(q), favorite=q.id in favs, uses=usage.get(q.id, (0, ""))[0],
+                                  last_used=usage.get(q.id, (0, ""))[1]) for q in queries],
                             ensure_ascii=False,
                             indent=2,
                         )
@@ -78,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
                     sql = handle.read(MAX_SQL + 1)
                 if len(sql) > MAX_SQL:
                     raise ValueError("SQL file exceeds 100,000 characters")
-                query = Query.custom(args.title, args.dialect, args.category, args.description, sql)
+                query = Query.custom(args.title, args.dialect, args.category, args.description, sql, args.tags)
                 vault.save(query)
                 print(query.id)
             elif args.command == "favorite":
@@ -90,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
                 count = vault.import_backup(args.path)
                 print(f"Imported {count} new personal snippets; favorites restored")
             elif args.command == "export-sql":
-                write_new(args.path, vault.get(args.id).sql + "\n")
+                vault.export_sql(args.id, args.path)
                 print(f"Saved {args.path}")
     except (OSError, ValueError, sqlite3.Error) as exc:
         print(f"queryvault: {exc}", file=sys.stderr)

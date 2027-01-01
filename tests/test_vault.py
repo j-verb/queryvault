@@ -62,7 +62,7 @@ def test_external_database_not_modified(tmp_path):
 
 def test_backup_round_trip_and_conflict(tmp_path):
     backup = tmp_path / "backup.json"
-    q = personal()
+    q = replace(personal(), tags="work, practice")
     with Vault(tmp_path / "one.db") as vault:
         vault.save(q)
         vault.toggle_favorite(q.id)
@@ -86,7 +86,7 @@ def test_invalid_backup_is_atomic(tmp_path):
 
     path = tmp_path / "invalid.json"
     q = personal()
-    payload = {"format": "queryvault", "version": 1, "queries": [asdict(q)],
+    payload = {"format": "queryvault", "version": 2, "queries": [asdict(q)],
                "favorites": ["unknown"]}
     path.write_text(json.dumps(payload))
     with Vault(tmp_path / "vault.db") as vault:
@@ -113,7 +113,7 @@ def test_cli(tmp_path, capsys, monkeypatch):
     assert items and all(q["dialect"] == "sqlite" for q in items)
     sql = tmp_path / "input.sql"
     sql.write_text("SELECT 123;")
-    assert main(["add", "--title", "Test", "--file", str(sql)]) == 0
+    assert main(["add", "--title", "Test", "--tags", "practice, sql", "--file", str(sql)]) == 0
     id = capsys.readouterr().out.strip()
     assert main(["show", id, "--sql"]) == 0
     assert capsys.readouterr().out.strip() == "SELECT 123;"
@@ -128,6 +128,8 @@ def test_cli(tmp_path, capsys, monkeypatch):
     with Vault(tmp_path / "other.db") as vault:
         assert vault.get(id).sql == "SELECT 123;"
         assert vault.favorites() == {id}
+        assert vault.get(id).tag_list == ("practice", "sql")
+        assert vault.usage() == {}
 
 
 def test_validation():
@@ -137,3 +139,63 @@ def test_validation():
         Query.custom("test", "general", "All", "", "SELECT 1;")
     with pytest.raises(ValueError):
         Query.custom("test", "general", "Practice", "", "")
+
+
+def test_upgrade_v1_database_and_legacy_backup(tmp_path):
+    from dataclasses import asdict
+
+    from queryvault.store import APP_ID
+
+    q = personal()
+    path = tmp_path / "legacy.db"
+    with sqlite3.connect(path) as db:
+        db.executescript(f"""
+            PRAGMA application_id={APP_ID};
+            PRAGMA user_version=1;
+            CREATE TABLE custom_queries (id TEXT PRIMARY KEY, title TEXT NOT NULL,
+                dialect TEXT NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL,
+                sql TEXT NOT NULL);
+            CREATE TABLE favorites (id TEXT PRIMARY KEY);
+        """)
+        db.execute("INSERT INTO custom_queries VALUES (?,?,?,?,?,?)",
+                   (q.id, q.title, q.dialect, q.category, q.description, q.sql))
+        db.execute("INSERT INTO favorites VALUES (?)", (q.id,))
+    with Vault(path) as vault:
+        assert vault.get(q.id) == q
+        assert vault.favorites() == {q.id}
+        assert vault.db.execute("PRAGMA user_version").fetchone()[0] == 2
+        vault.record_use(q.id)
+        assert vault.usage()[q.id][0] == 1
+    with Vault(path) as vault:
+        assert vault.usage()[q.id][0] == 1
+    legacy = asdict(q)
+    legacy.pop("tags")
+    backup = tmp_path / "legacy.json"
+    backup.write_text(json.dumps({"format": "queryvault", "version": 1,
+                                  "queries": [legacy], "favorites": [q.id]}))
+    with Vault(tmp_path / "restored.db") as vault:
+        assert vault.import_backup(backup) == 1
+        assert vault.get(q.id) == q
+        assert vault.favorites() == {q.id}
+
+
+def test_tags_usage_and_sorting(tmp_path):
+    q = replace(personal(), tags="work, SQL")
+    with Vault(tmp_path / "vault.db") as vault:
+        vault.save(q)
+        assert vault.search(tag="sql") == [q]
+        assert vault.search("work", custom_only=True) == [q]
+        assert vault.search(builtin_only=True) == list(CATALOG)
+        assert vault.search(recent_only=True) == []
+        vault.record_use("inner-join")
+        vault.record_use(q.id)
+        out = tmp_path / "export.sql"
+        vault.export_sql(q.id, out)
+        with pytest.raises(FileExistsError):
+            vault.export_sql(q.id, out)
+        assert vault.usage()[q.id][0] == 2
+        assert [item.id for item in vault.search(recent_only=True, sort="recent")] == [
+            q.id, "inner-join"]
+        assert vault.search(sort="frequent")[0] == q
+        vault.delete(q.id)
+        assert q.id not in vault.usage()

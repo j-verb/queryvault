@@ -2,6 +2,7 @@
 
 import sqlite3
 from dataclasses import replace
+from pathlib import Path
 from typing import ClassVar
 
 from rich.console import Group
@@ -25,14 +26,15 @@ from textual.widgets import (
     TextArea,
 )
 
-from .model import DIALECTS, Query
-from .store import Vault, write_new
+from . import __version__
+from .model import DIALECTS, MAX_SQL, Query
+from .store import Vault
 
-DIALECT_TABS = (
-    ("All SQL", "all"),
-    ("General", "general"),
-    ("SQLite", "sqlite"),
-    ("PostgreSQL", "postgresql"),
+VAULT_TABS = (
+    ("My Vault", "vault"),
+    ("Favorites", "favorites"),
+    ("Recent", "recent"),
+    ("SQL Reference", "reference"),
 )
 DIALECT_COLORS = {"general": "#c8a0ff", "sqlite": "#5bc9ea", "postgresql": "#54d6a1"}
 
@@ -53,14 +55,15 @@ class QueryEditor(ModalScreen[Query | None]):
         Binding("ctrl+s", "save", "Save", priority=True),
     ]
 
-    def __init__(self, query: Query | None = None) -> None:
+    def __init__(self, query: Query | None = None, *, new: bool = False) -> None:
         super().__init__()
-        self.original = query
+        self.original = None if new else query
+        self.seed = query
 
     def compose(self) -> ComposeResult:
-        q = self.original
+        q = self.seed
         with VerticalScroll(id="editor"):
-            yield Label("Edit personal query" if q else "New personal query", id="editor-title")
+            yield Label("Edit personal query" if self.original else "New personal query", id="editor-title")
             yield Label("Title")
             yield Input(value=q.title if q else "", id="editor-name", max_length=120)
             yield Label("Dialect")
@@ -72,6 +75,8 @@ class QueryEditor(ModalScreen[Query | None]):
             )
             yield Label("Category")
             yield Input(value=q.category if q else "Personal", id="editor-category", max_length=60)
+            yield Label("Tags (comma-separated)")
+            yield Input(value=q.tags if q else "", id="editor-tags", max_length=300)
             yield Label("Description")
             yield Input(value=q.description if q else "", id="editor-description", max_length=2000)
             yield Label("SQL (saved as text; never executed)")
@@ -99,6 +104,7 @@ class QueryEditor(ModalScreen[Query | None]):
                 "title": self.query_one("#editor-name", Input).value.strip(),
                 "dialect": str(self.query_one("#editor-dialect", Select).value),
                 "category": self.query_one("#editor-category", Input).value.strip(),
+                "tags": self.query_one("#editor-tags", Input).value.strip(),
                 "description": self.query_one("#editor-description", Input).value.strip(),
                 "sql": self.query_one("#editor-sql", TextArea).text.strip(),
             }
@@ -170,17 +176,17 @@ class DeleteDialog(ModalScreen[bool]):
 
 
 class QueryVaultApp(App[None]):
-    TITLE = "QueryVault 0.1.0"
+    TITLE = f"QueryVault {__version__}"
     SUB_TITLE = "SQL reference · local only"
     CSS = """
     Screen { background: #101820; color: #c0caf5; }
     Header { background: #17232e; color: #54d6a1; }
     Tabs { background: #17232e; }
     Tab.-active { color: #54d6a1; text-style: bold; }
-    #filters { height: 3; }
+    #filters, #filters-extra { height: 3; }
     #search { width: 2fr; }
     #category { width: 1fr; }
-    #scope { width: 1fr; }
+    #dialect, #tag, #sort { width: 1fr; }
     #result-count { height: 1; padding: 0 1; color: #a1aebb; }
     #main { height: 1fr; }
     #queries { width: 42%; border: round #405261; background: #101820; }
@@ -196,11 +202,14 @@ class QueryVaultApp(App[None]):
         Binding("e", "edit", "Edit"),
         Binding("d", "delete", "Delete"),
         Binding("s", "save_sql", "Save SQL"),
+        Binding("c", "copy_sql", "Copy SQL"),
+        Binding("b", "duplicate", "Duplicate"),
+        Binding("m", "import_sql", "Import SQL"),
         Binding("x", "export", "Backup"),
         Binding("i", "import_backup", "Import"),
         Binding("escape", "focus_list", "Results"),
-        Binding("]", "next_dialect", "Next dialect"),
-        Binding("[", "previous_dialect", "Prev dialect"),
+        Binding("]", "next_tab", "Next tab"),
+        Binding("[", "previous_tab", "Prev tab"),
         Binding("j", "down", "Down", show=False),
         Binding("k", "up", "Up", show=False),
     ]
@@ -214,15 +223,21 @@ class QueryVaultApp(App[None]):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        yield Tabs(*(Tab(title, id=key) for title, key in DIALECT_TABS), id="dialects")
+        yield Tabs(*(Tab(title, id=key) for title, key in VAULT_TABS), id="views")
         with Horizontal(id="filters"):
-            yield Input(placeholder="Search titles, explanations and SQL...", id="search")
-            yield Select(self.category_options(), value="all", allow_blank=False, id="category")
+            yield Input(placeholder="Search queries, tags and SQL...", id="search")
             yield Select(
-                [("All queries", "all"), ("Favorites", "favorites"), ("Personal", "custom")],
-                value="all",
-                allow_blank=False,
-                id="scope",
+                [("All dialects", "all"), ("General", "general"),
+                 ("SQLite", "sqlite"), ("PostgreSQL", "postgresql")],
+                value="all", allow_blank=False, id="dialect",
+            )
+            yield Select(self.category_options(), value="all", allow_blank=False, id="category")
+        with Horizontal(id="filters-extra"):
+            yield Select(self.tag_options(), value="", allow_blank=False, id="tag")
+            yield Select(
+                [("Default order", "default"), ("Title A–Z", "title"),
+                 ("Most used", "frequent"), ("Recently used", "recent")],
+                value="default", allow_blank=False, id="sort",
             )
         yield Static("", id="result-count")
         with Horizontal(id="main"):
@@ -235,9 +250,19 @@ class QueryVaultApp(App[None]):
         categories = sorted({q.category for q in self.vault.all()}, key=str.casefold)
         return [("All categories", "all"), *((c, c) for c in categories if c != "all")]
 
+    def tag_options(self) -> list[tuple[str, str]]:
+        tags = sorted({t.casefold() for q in self.vault.custom_queries() for t in q.tag_list})
+        return [("All tags", ""), *((t, t) for t in tags)]
+
+    def refresh_options(self) -> None:
+        self.query_one("#category", Select).set_options(self.category_options())
+        self.query_one("#category", Select).value = "all"
+        self.query_one("#tag", Select).set_options(self.tag_options())
+        self.query_one("#tag", Select).value = ""
+
     def on_mount(self) -> None:
         table = self.query_one("#queries", DataTable)
-        table.add_columns("★", "Dialect", "Query")
+        table.add_columns("★", "Uses", "SQL", "Query")
         self.ready = True
         self.refresh_results()
         table.focus()
@@ -246,18 +271,24 @@ class QueryVaultApp(App[None]):
         if not self.ready:
             return
         query = self.query_one("#search", Input).value
-        dialect = self.query_one(Tabs).active
+        view = self.query_one(Tabs).active
+        dialect = str(self.query_one("#dialect", Select).value)
         category = str(self.query_one("#category", Select).value)
-        scope = self.query_one("#scope", Select).value
+        tag = str(self.query_one("#tag", Select).value)
+        sort = str(self.query_one("#sort", Select).value)
         self.results = self.vault.search(
-            query, dialect, category, scope == "favorites", scope == "custom"
+            query, dialect, category, view == "favorites", view == "vault",
+            builtin_only=view == "reference", recent_only=view == "recent", tag=tag,
+            sort="recent" if view == "recent" and sort == "default" else sort,
         )
         favs = self.vault.favorites()
+        usage = self.vault.usage()
         table = self.query_one("#queries", DataTable)
         table.clear()
         for q in self.results:
             table.add_row(
                 Text("★" if q.id in favs else " ", style="#f4c77d"),
+                Text(str(usage.get(q.id, (0, ""))[0]), style="#a1aebb"),
                 Text(
                     {"general": "SQL", "sqlite": "SQLite", "postgresql": "PG"}[q.dialect],
                     style=DIALECT_COLORS[q.dialect],
@@ -277,7 +308,13 @@ class QueryVaultApp(App[None]):
             self.show_query(self.results[index].id)
         else:
             self.selected_id = None
-            self.query_one("#query-detail", Static).update("No matching queries.")
+            messages = {
+                "vault": "Your vault is empty or no queries match. Press a to add a query, "
+                         "m to import a SQL file, or open SQL Reference and press b to duplicate.",
+                "favorites": "No matching favorites. Press f on a query to favorite it.",
+                "recent": "No matching activity. Copy or export a query to start tracking usage.",
+            }
+            self.query_one("#query-detail", Static).update(messages.get(view, "No matching queries."))
 
     def selected(self) -> Query | None:
         if self.selected_id is None:
@@ -290,6 +327,8 @@ class QueryVaultApp(App[None]):
             return
         self.selected_id = q.id
         favorite = "★ Favorite" if q.id in self.vault.favorites() else ""
+        count, last = self.vault.usage().get(q.id, (0, ""))
+        last_label = f" · Last used {last[:10]} UTC" if last else ""
         self.query_one("#query-detail", Static).update(
             Group(
                 Text(q.title, style="bold #54d6a1"),
@@ -298,6 +337,8 @@ class QueryVaultApp(App[None]):
                     f"{'Built-in' if q.builtin else 'Personal'} {favorite}",
                     style="#a1aebb",
                 ),
+                Text(f"Uses: {count}{last_label}", style="#a1aebb"),
+                Text(f"Tags: {', '.join(q.tag_list) or 'None'}", style="#c8a0ff"),
                 Text(q.description or "No description."),
                 Text(""),
                 Syntax(q.sql, "sql", theme="monokai", word_wrap=True, background_color="#17232e"),
@@ -315,8 +356,8 @@ class QueryVaultApp(App[None]):
             self.refresh_results()
 
     def on_select_changed(self, event: Select.Changed) -> None:
-        if event.select.id in {"category", "scope"}:
-            self.refresh_results()
+        if event.select.id in {"category", "dialect", "tag", "sort"}:
+            self.refresh_results(self.selected_id)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         self.action_focus_list()
@@ -339,14 +380,14 @@ class QueryVaultApp(App[None]):
 
     def _cycle(self, delta: int) -> None:
         tabs = self.query_one(Tabs)
-        ids = [key for _, key in DIALECT_TABS]
+        ids = [key for _, key in VAULT_TABS]
         tabs.active = ids[(ids.index(tabs.active) + delta) % len(ids)]
         self.action_focus_list()
 
-    def action_next_dialect(self) -> None:
+    def action_next_tab(self) -> None:
         self._cycle(1)
 
-    def action_previous_dialect(self) -> None:
+    def action_previous_tab(self) -> None:
         self._cycle(-1)
 
     def action_favorite(self) -> None:
@@ -367,7 +408,7 @@ class QueryVaultApp(App[None]):
         if not q:
             return
         if q.builtin:
-            self.notify("Built-in queries are read-only; add your own snippet instead")
+            self.notify("Built-in queries are read-only; press b to duplicate")
             return
         self.push_screen(QueryEditor(q), lambda updated: self._save_query(updated, True))
 
@@ -376,12 +417,10 @@ class QueryVaultApp(App[None]):
             return
         try:
             self.vault.save(query, replace=replace_existing)
-            category = self.query_one("#category", Select)
-            category.set_options(self.category_options())
-            category.value = "all"
+            self.refresh_options()
             self.query_one("#search", Input).value = ""
-            self.query_one(Tabs).active = "all"
-            self.query_one("#scope", Select).value = "custom"
+            self.query_one("#dialect", Select).value = "all"
+            self.query_one(Tabs).active = "vault"
             self.refresh_results(query.id)
             self.action_focus_list()
             self.notify("Personal query saved")
@@ -400,6 +439,7 @@ class QueryVaultApp(App[None]):
             if confirmed:
                 try:
                     self.vault.delete(q.id)
+                    self.refresh_options()
                     self.refresh_results()
                     self.notify("Personal query deleted")
                 except (ValueError, sqlite3.Error) as exc:
@@ -419,12 +459,44 @@ class QueryVaultApp(App[None]):
 
         self.push_screen(PathDialog(label, default), finish)
 
+    def action_copy_sql(self) -> None:
+        q = self.selected()
+        if q:
+            try:
+                self.copy_to_clipboard(q.sql)
+                self.vault.record_use(q.id)
+                self.refresh_results(q.id)
+                self.notify("Copy requested; terminal clipboard support may vary")
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                self.notify(str(exc), severity="error")
+
+    def action_duplicate(self) -> None:
+        q = self.selected()
+        if q:
+            seed = replace(q, title=f"Copy of {q.title}"[:120])
+            self.push_screen(QueryEditor(seed, new=True), lambda item: self._save_query(item, False))
+
+    def action_import_sql(self) -> None:
+        def finish(path: str | None) -> None:
+            if path is None:
+                return
+            try:
+                source = Path(path).expanduser()
+                with source.open(encoding="utf-8") as handle:
+                    sql = handle.read(MAX_SQL + 1)
+                seed = Query.custom(source.stem[:120], "general", "Personal", "", sql)
+                self.push_screen(QueryEditor(seed, new=True), lambda item: self._save_query(item, False))
+            except (OSError, ValueError) as exc:
+                self.notify(str(exc), severity="error")
+        self.push_screen(PathDialog("Import SQL file into personal vault (review before saving)"), finish)
+
     def action_save_sql(self) -> None:
         q = self.selected()
         if q:
 
             def save(path: str) -> str:
-                write_new(path, q.sql + "\n")
+                self.vault.export_sql(q.id, path)
+                self.refresh_results(q.id)
                 return f"Saved {path}"
 
             self._path_action("Save SQL to a NEW file (no overwrite)", f"{q.id}.sql", save)
@@ -439,9 +511,7 @@ class QueryVaultApp(App[None]):
     def action_import_backup(self) -> None:
         def restore(path: str) -> str:
             count = self.vault.import_backup(path)
-            category = self.query_one("#category", Select)
-            category.set_options(self.category_options())
-            category.value = "all"
+            self.refresh_options()
             self.refresh_results()
             return f"Imported {count} new personal queries; favorites merged"
 
